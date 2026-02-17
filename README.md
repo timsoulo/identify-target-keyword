@@ -53,7 +53,7 @@ Or manually copy `SKILL.md`, `script.mjs`, and the `references/` directory into 
 3. Upload the `SKILL.md` and the `references/` folder
 4. Add the **Ahrefs connector**: go to **Settings → Features → Connectors**, find "Ahrefs", and connect it
 
-Note: On Claude.ai, only the simplified "Lite mode" is available (slug-based analysis without full page content signals).
+Note: On Claude.ai, a "Lite mode" is used — Claude fetches the page title/slug via web fetch and generates candidates from those signals, rather than running the full 7-signal script.
 
 ## Usage
 
@@ -94,7 +94,7 @@ Just ask naturally (slash commands aren't available on Claude.ai):
 
 ## Limitations
 
-- **Lite mode (Claude.ai)**: Only analyzes URL slugs — no page content fetching. Results are less accurate than Full mode.
+- **Lite mode (Claude.ai)**: Analyzes URL slug and page title (via web fetch when available). Does not run n-gram analysis, cross-concept combinations, or bold text extraction. Results are less comprehensive than Full mode.
 - **Full mode (Claude Code)**: Requires fetching each page's HTML, which adds latency. Pages behind authentication or paywalls cannot be analyzed.
 - **Search volume accuracy**: Volumes come from Ahrefs' clickstream data and are estimates, not exact numbers.
 - **Non-English content**: The scoring heuristics (filler words, structural words, adjective stripping) are optimized for English keywords.

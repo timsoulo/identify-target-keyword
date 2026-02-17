@@ -19,7 +19,7 @@ This skill works on both **Claude Code** (CLI) and **Claude.ai** (web). Before s
 
 **Two operating modes:**
 - **Claude Code (Full mode)** — runs `script.mjs` via Bash, which fetches page content, extracts 7 content signals, generates candidates, checks volumes via API, and scores results.
-- **Claude.ai (Lite mode)** — Claude analyzes URL slugs manually, generates candidate keywords from slug words, and checks volumes via Ahrefs MCP `keywords-explorer-overview` tool. No page content analysis available in this mode.
+- **Claude.ai (Lite mode)** — Claude fetches the page (via web fetch if available), extracts what it can (title, slug), generates candidate keywords, and checks volumes via Ahrefs MCP `keywords-explorer-overview` tool.
 
 Supports two access methods:
 - **Ahrefs MCP** — available on all paid plans (Lite, Standard, Advanced, Enterprise)
@@ -139,33 +139,130 @@ Otherwise, ask: "What URL(s) would you like me to analyze?" The user can provide
    Alternatively, if the user doesn't want to provide an API key, fall back to Lite mode (slug-only analysis with MCP volume checks — see Claude.ai workflow below).
 5. Parse the script output and present clean results (see Step 3).
 
-#### Claude.ai (Lite mode — slug-only analysis)
+#### Claude.ai (Lite mode)
 
-When `script.mjs` cannot be run (no Bash, or no API key available), perform a simplified analysis:
+When `script.mjs` cannot be run (no Bash, or no API key available), you perform the analysis yourself. This mode uses fewer signals than the full script but can still produce good results.
 
-1. For each URL, extract the slug from the URL path.
-2. Generate candidate keywords from the slug:
-   - Convert hyphens to spaces: `keyword-research` -> `keyword research`
-   - Generate sub-phrases: progressive truncation from front and back
-   - Strip droppable adjectives (effective, ultimate, best, complete, etc.)
-   - Strip year references (2024, 2025, 2026, etc.)
-   - Remove filler words and generate 2-3 word combinations
-3. Batch-check volumes via MCP `keywords-explorer-overview` tool:
-   ```
-   tool: keywords-explorer-overview
-   arguments:
-     keywords: "keyword research,seo keyword research,keyword,research"
-     country: "us"
-     select: "keyword,volume,difficulty"
-   ```
-4. Score candidates using the same logic as the full script:
-   - Topic overlap with slug words (highest weight)
-   - Reverse overlap (keyword words that come from slug)
-   - Specificity (2-4 topic words preferred)
-   - Volume bonus (capped at log10)
-5. Pick the highest-scoring keyword with volume > 0 as the best match.
+##### Step 2a: Gather page signals
 
-**Important**: In Lite mode, inform the user that results are based on slug analysis only — no page content signals are available. The full script (Claude Code) analyzes 7 content signals for more accurate results.
+**Try to fetch the page first.** Use your web fetch / URL reading capability to load the page and extract:
+- **Page title** (from `<title>` tag — strip the brand/site name after `|`, `–`, or `-`)
+- **H1 heading** (if visible / different from title)
+- **Meta description** (if visible)
+- **URL slug**
+
+If web fetch is not available or fails, fall back to the URL slug only.
+
+##### Step 2b: Generate candidate keywords
+
+Build a list of candidate keywords from the signals you gathered. Follow these rules **exactly** — do not skip steps or improvise:
+
+**From the URL slug:**
+
+1. Convert the slug to a phrase: replace hyphens with spaces, lowercase everything.
+   - Example: `keyword-research` → `keyword research`
+   - Example: `best-seo-tools-for-beginners` → `best seo tools for beginners`
+
+2. Add the full slug phrase as a candidate.
+
+3. **Strip filler words** (the, a, an, your, my, our, their, this, that, here, just, also, very, really, actually, now) and add the result.
+   - Example: `the best seo tools for your website` → `best seo tools website`
+
+4. **Strip droppable adjectives** (effective, ultimate, essential, comprehensive, advanced, complete, powerful, simple, easy, quick, fast, best, top, free, new, latest, perfect, proven, definitive, detailed, practical, important, great, first, last) and add the result.
+   - Example: `best seo tools for beginners` → `seo tools for beginners`
+   - Example: `ultimate guide to keyword research` → `guide to keyword research`
+
+5. **Strip year references** (2024, 2025, 2026, 2027, and "in 20XX", "for 20XX") and add the result.
+   - Example: `seo trends 2026` → `seo trends`
+   - Example: `best seo tools for 2025` → `best seo tools`
+
+6. **Progressive truncation** — if the slug has 4+ meaningful words (after removing filler words), generate sub-phrases by removing words from the front and back:
+   - Example: meaningful words are `[seo, tools, small, business]`
+   - From front: `seo tools small`, `seo tools`
+   - From back: `tools small business`, `small business`
+
+7. **Sliding window** — for slugs with 4+ meaningful words, generate all consecutive 2-word and 3-word sub-phrases:
+   - Example: meaningful words `[seo, tools, small, business]`
+   - 2-word: `seo tools`, `tools small`, `small business`
+   - 3-word: `seo tools small`, `tools small business`
+
+**From the page title** (if available):
+
+8. Clean the title: remove the brand/site name (text after the last `|`, `–`, or ` - [Capitalized]`), lowercase.
+   - Example: `How to Do Keyword Research – Ahrefs` → `how to do keyword research`
+
+9. Add the cleaned title as a candidate.
+
+10. If the title contains a colon or dash separator, split on it and add each part as a candidate:
+    - Example: `Keyword Research: The Beginner's Guide` → `keyword research`, `the beginner's guide`
+
+11. **Strip question/instruction prefixes** and add the result:
+    - Remove: "what is ", "what are ", "how to ", "how do you ", "why is ", "why do ", "can you "
+    - Example: `how to do keyword research` → `keyword research` (add BOTH the full question form AND the stripped version)
+
+**From the H1 heading** (if available and different from title):
+
+12. Apply the same cleaning as the title (steps 8-11).
+
+**From the meta description** (if available):
+
+13. Take only the **first clause** (text before the first comma, semicolon, colon, or dash). If it's 2-8 words, add it as a candidate.
+    - Example: `Learn keyword research from scratch. Discover tools, tips, and strategies...` → `learn keyword research from scratch`
+
+**Deduplication and filtering:**
+
+14. Remove exact duplicates.
+15. Remove any candidate that is only 1 word (single words are too broad).
+16. Remove any candidate shorter than 5 characters.
+17. Remove any candidate longer than 7 words (too long to be a real search query).
+
+##### Step 2c: Check search volumes
+
+Call the Ahrefs MCP `keywords-explorer-overview` tool with your candidates. Send up to 100 keywords per call:
+
+```
+tool: keywords-explorer-overview
+arguments:
+  keywords: "keyword research,seo keyword research,how to do keyword research,keyword research guide,seo tools"
+  country: "us"
+  select: "keyword,volume,difficulty"
+```
+
+If you have more than 100 candidates, split into multiple MCP calls of up to 100 each.
+
+##### Step 2d: Score and rank candidates
+
+For each candidate that came back with volume > 0, score it using these rules (in priority order):
+
+**Scoring rubric** (pick the FIRST rule that matches):
+
+1. **Exact slug match**: If the candidate exactly matches the full slug phrase (hyphens→spaces) AND has volume > 0, this is almost certainly the target keyword. **Score: 10.**
+
+2. **All slug topic words present**: If the candidate contains ALL the topic words from the slug (ignoring filler/structural words like "how", "to", "what", "is", "for", "in", "with", "the", "a"), score based on specificity:
+   - Candidate adds NO extra topic words beyond the slug → **Score: 8** (tight match)
+   - Candidate adds 1 extra topic word → **Score: 7** (good long-tail variant)
+   - Candidate adds 2+ extra topic words → **Score: 5** (related but diverging)
+
+3. **Most slug topic words present** (at least half): **Score: 4.**
+
+4. **Few slug topic words present** (less than half): **Score: 2.**
+
+5. **No slug topic words present**: **Score: 0** (discard — not relevant).
+
+**Tie-breaking** (when two candidates have the same score): prefer the one with **higher search volume**.
+
+**What are "topic words"?** All words EXCEPT these structural/filler words: how, to, what, is, are, do, does, can, will, should, would, could, why, when, where, which, with, for, in, on, by, at, from, of, not, no, vs, and, or, your, my, our, their, the, a, an.
+- Example: slug `how-to-do-keyword-research` → topic words are `[keyword, research]` (not "how", "to", "do")
+- Example: slug `best-seo-tools-for-beginners` → topic words are `[seo, tools, beginners]` (not "best", "for")
+  - Note: "best" is also a droppable adjective, so it's excluded from topic words.
+
+##### Step 2e: Pick the best match
+
+The candidate with the highest score is the target keyword. If multiple candidates share the top score, pick the one with the higher search volume.
+
+**Edge case — comparison queries**: If the slug contains "vs" or "versus" (e.g., `yoast-vs-rank-math`), strongly prefer candidates that contain both sides of the comparison AND the word "vs". Give these an extra +2 bonus to their score.
+
+**Important**: After presenting results, note to the user: "Results are based on Lite mode (slug + title analysis). For more accurate results with full page content analysis (7 signals, n-grams, cross-concept discovery), use Claude Code."
 
 ### Step 3: Present results
 
